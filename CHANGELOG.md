@@ -18,6 +18,25 @@ maintainer's checklist.
 
 ### Fixed
 
+## [0.5.17] - 2026-11-30
+
+### Fixed
+
+- Built with Go 1.27.4 instead of 1.25. Go 1.25 is out of support, and
+  govulncheck reported eleven standard library vulnerabilities reachable
+  from kopiaprofile in the go1.25.14 toolchain (among them GO-2026-6859
+  and GO-2026-6617 in `net/http`, GO-2026-6809 in `crypto/x509`), fixed
+  only on the 1.26 and 1.27 branches. 0.5.16 was built with that
+  toolchain; use 0.5.17 instead. No code change.
+
+### Changed
+
+- The Go version is now set in `go.mod` only. All workflows read it via
+  `go-version-file`, so tests, lint, govulncheck and the release build can
+  no longer run on different toolchains.
+- golangci-lint v2.12.2 -> v2.15.0; the old one cannot read Go 1.27 export
+  data.
+
 ## [0.5.16] - 2026-11-30
 
 ### Fixed
