@@ -779,7 +779,9 @@ make integration  # run the rustfs-backed integration test
 make snapshot     # goreleaser local snapshot (no publish)
 ```
 
-Tested with Go 1.25 on macOS, Linux and Windows (best-effort).
+Tested on macOS, Linux and Windows (best-effort) with the Go version
+in `go.mod`, which is the only place it is set: CI, lint,
+govulncheck and the release build all read it from there.
 
 ### Integration tests
 

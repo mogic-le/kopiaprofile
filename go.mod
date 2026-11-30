@@ -1,6 +1,6 @@
 module github.com/mogic-le/kopiaprofile
 
-go 1.25.11
+go 1.27.4
 
 require (
 	github.com/hashicorp/hcl/v2 v2.24.0
