@@ -381,6 +381,27 @@ other run is working on that repository.
 The status file records `attempts`, and `start_at` stays the first
 attempt's, so `duration` includes the waiting.
 
+### Quick maintenance before every snapshot
+
+Every `snapshot` attempt starts with a quick `kopia maintenance run`,
+after the policy pre-commands and before the profile lock. It is not
+configurable and never fails the run: a failure is logged, the
+snapshot goes ahead, and the status file does not mention it.
+
+Kopia itself only runs quick maintenance at the end of a snapshot that
+completed, and that is where index compaction happens. A repository
+whose snapshots stop completing therefore stops compacting, every index
+flush adds blobs, the next snapshot gets slower, and it never catches
+up. Seen live on a host with ~49M files: six weeks without a completed
+snapshot and 3561 uncompacted index blobs. Compaction only writes new
+blobs, so an object lock does not prevent it.
+
+It runs before the lock on purpose, so a run that finds the previous
+one still going still compacts. Kopia serialises maintenance with its
+own local lock and returns quietly when another maintenance holds it.
+The invocation is capped at one hour so a hung maintenance cannot eat
+the snapshot's window.
+
 ### Locking
 
 A file-based lock prevents concurrent runs of the same profile. The

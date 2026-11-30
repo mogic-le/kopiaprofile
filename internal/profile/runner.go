@@ -78,6 +78,24 @@ type RunOptions struct {
 	// PreCacheDir is the --cache-directory for the pre-command.
 	// Defaults to the main profile's CacheDir if empty.
 	PreCacheDir string
+	// PreMaintenance runs a quick `kopia maintenance run` once per
+	// attempt, after the PreCommands and before the profile lock. Best
+	// effort: a failure is logged and the run goes on.
+	//
+	// kopia only runs quick maintenance as the auto-maintenance at the
+	// end of a snapshot that completed, and index compaction lives
+	// there. A repository whose snapshots stop completing (timeout, OOM
+	// kill) therefore stops compacting, every index flush adds blobs, the
+	// next snapshot gets slower, and the loop closes. Observed live: six
+	// weeks without compaction, 3561 uncompacted index blobs, no
+	// snapshot finishing inside 24h. Compaction only writes, so an
+	// object lock does not stand in its way.
+	//
+	// Before the lock on purpose: a previous run still holding the
+	// profile lock is exactly when compaction is overdue. kopia
+	// serialises maintenance itself with a local flock next to the
+	// repository config and returns quietly when it is already held.
+	PreMaintenance bool
 	// Warnings are non-fatal findings the caller made before invoking
 	// Run (e.g. mounts.DetectDuplicates results). They are copied
 	// through to the Result and on to the monitor status file/push, but
@@ -352,8 +370,56 @@ func retryMaintenance(ctx context.Context, opts RunOptions, res *Result) error {
 	return res.Err
 }
 
-// runOnce is a single attempt: pre-commands, password, lock, hooks and the
-// kopia invocation. It records everything in res and returns res.Err.
+// preMaintenanceTimeout caps the quick maintenance before a snapshot. Quick
+// maintenance compacts at most one epoch per run (823 index blobs took 1m27s
+// live), so an hour only runs out on a hung invocation, and a hung
+// invocation must not eat the snapshot's window.
+const preMaintenanceTimeout = time.Hour
+
+// runPreMaintenance runs the quick maintenance described at
+// RunOptions.PreMaintenance. It never fails the run: the snapshot is what
+// matters, and kopia's own auto-maintenance gets another chance after it.
+// Not recorded in Result.Warnings either, because that turns a successful
+// backup into an Icinga WARNING; a lasting failure shows up as the
+// snapshot slowing down, which the check already catches.
+func runPreMaintenance(ctx context.Context, opts RunOptions, password string) {
+	if opts.DryRun {
+		opts.Logger.Info("dry-run: would run quick maintenance before the snapshot",
+			"profile", opts.Profile.Name)
+		return
+	}
+	binary := opts.Profile.KopiaBinary
+	if binary == "" {
+		binary = "kopia"
+	}
+	timeout := preMaintenanceTimeout
+	if opts.Timeout > 0 && opts.Timeout < timeout {
+		timeout = opts.Timeout
+	}
+	r, err := wrapper.New(wrapper.Options{
+		KopiaBinary: binary,
+		Profile:     opts.Profile,
+		Command:     []string{"maintenance", "run"},
+		Password:    password,
+		Stdout:      opts.Writer,
+		Stderr:      opts.ErrWriter,
+		Timeout:     timeout,
+	})
+	if err != nil {
+		opts.Logger.Warn("quick maintenance before snapshot not started",
+			"profile", opts.Profile.Name, "err", err)
+		return
+	}
+	opts.Logger.Info("running quick maintenance before snapshot", "command", r.Command())
+	if _, err := r.Run(ctx); err != nil {
+		opts.Logger.Warn("quick maintenance before snapshot failed, continuing with the snapshot",
+			"profile", opts.Profile.Name, "err", err)
+	}
+}
+
+// runOnce is a single attempt: pre-commands, password, pre-maintenance, lock,
+// hooks and the kopia invocation. It records everything in res and returns
+// res.Err.
 func runOnce(ctx context.Context, opts RunOptions, res *Result) error {
 	// Run pre-commands in order (e.g. "kopia repository connect <source>"
 	// for the copy action). Failure here is fatal; we don't run
@@ -409,6 +475,10 @@ func runOnce(ctx context.Context, opts RunOptions, res *Result) error {
 	if err != nil {
 		res.Err = fmt.Errorf("loading password: %w", err)
 		return res.Err
+	}
+
+	if opts.PreMaintenance {
+		runPreMaintenance(ctx, opts, password)
 	}
 
 	// Acquire lock

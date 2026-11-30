@@ -420,3 +420,105 @@ func TestRunMaintenanceRetryDisabledByDefault(t *testing.T) {
 		t.Errorf("argv log = %q, want %q (no extra maintenance invocation)", got, want)
 	}
 }
+
+// fakeKopiaPreMaintenance stands in for kopia in the PreMaintenance tests:
+// "maintenance run" exits with maintExit, everything else reports a
+// committed snapshot and exits 0. Every invocation's first two args are
+// appended to argvLog.
+func fakeKopiaPreMaintenance(t *testing.T, argvLog string, maintExit int) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake kopia is a shell script")
+	}
+	path := filepath.Join(t.TempDir(), "kopia")
+	script := "#!/bin/sh\n" +
+		"echo \"$1 $2\" >> " + shellQuote(argvLog) + "\n" +
+		"if [ \"$1\" = maintenance ] && [ \"$2\" = run ]; then\n" +
+		"  echo 'quick maintenance output' >&2\n" +
+		"  exit " + strconv.Itoa(maintExit) + "\n" +
+		"fi\n" +
+		"echo 'Created snapshot with root k1 (1 GB)' >&2\n" +
+		"exit 0\n"
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil { // #nosec G306 -- must be executable
+		t.Fatalf("writing fake kopia: %v", err)
+	}
+	return path
+}
+
+func runPreMaintenanceCase(t *testing.T, maintExit int, preMaintenance, dryRun bool) (string, *Result, error) {
+	t.Helper()
+	dir := t.TempDir()
+	argvLog := filepath.Join(dir, "argv")
+	prof := config.Profile{
+		Name:        "test",
+		KopiaBinary: fakeKopiaPreMaintenance(t, argvLog, maintExit),
+		Backup:      config.BackupSection{Sources: []string{"/tmp"}},
+		Lock:        config.LockSection{Path: filepath.Join(dir, "x.lock")},
+	}
+	res, err := Run(context.Background(), RunOptions{
+		Profile:        prof,
+		Command:        []string{"snapshot", "create", "/tmp"},
+		SkipHooks:      true,
+		DryRun:         dryRun,
+		PreMaintenance: preMaintenance,
+		PasswordSource: fakeLoader{value: "secret"},
+	})
+	got, rerr := os.ReadFile(argvLog)
+	if rerr != nil && !os.IsNotExist(rerr) {
+		t.Fatalf("reading argv log: %v", rerr)
+	}
+	return string(got), res, err
+}
+
+// The point of the feature: quick maintenance runs before the snapshot,
+// so index compaction happens even when snapshots stop completing.
+func TestRunPreMaintenanceRunsBeforeSnapshot(t *testing.T) {
+	argv, _, err := runPreMaintenanceCase(t, 0, true, false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := "maintenance run\nsnapshot create\n"; argv != want {
+		t.Errorf("argv log = %q, want %q", argv, want)
+	}
+}
+
+// A failing quick maintenance must neither stop the snapshot nor become
+// the run's result: the backup is what matters.
+func TestRunPreMaintenanceFailureIsNotFatal(t *testing.T) {
+	argv, res, err := runPreMaintenanceCase(t, 1, true, false)
+	if err != nil {
+		t.Fatalf("pre-maintenance failure leaked into the run result: %v", err)
+	}
+	if want := "maintenance run\nsnapshot create\n"; argv != want {
+		t.Errorf("argv log = %q, want %q", argv, want)
+	}
+	if res.Kopia == nil || !strings.Contains(res.Kopia.Stderr, snapshotMarker) {
+		t.Errorf("res.Kopia does not describe the snapshot: %+v", res.Kopia)
+	}
+	if len(res.Warnings) != 0 {
+		t.Errorf("Warnings = %v, want none (would turn a good backup into an Icinga WARNING)", res.Warnings)
+	}
+}
+
+// Off unless the caller asks for it: non-snapshot actions must not get an
+// extra maintenance invocation.
+func TestRunPreMaintenanceOffByDefault(t *testing.T) {
+	argv, _, err := runPreMaintenanceCase(t, 0, false, false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := "snapshot create\n"; argv != want {
+		t.Errorf("argv log = %q, want %q", argv, want)
+	}
+}
+
+// A dry run must not write to the repository, and compaction writes.
+func TestRunPreMaintenanceSkippedOnDryRun(t *testing.T) {
+	argv, _, err := runPreMaintenanceCase(t, 0, true, true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if argv != "" {
+		t.Errorf("argv log = %q, want no kopia invocation at all", argv)
+	}
+}

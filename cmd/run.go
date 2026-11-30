@@ -236,6 +236,7 @@ func runProfileCmd(flags *rootFlags, args []string) error {
 		PrePassword:       prePassword,
 		PreKopiaConfigDir: preKopiaConfigDir,
 		PreCacheDir:       preCacheDir,
+		PreMaintenance:    action == "snapshot" || action == "snap",
 		Warnings:          mountWarnings,
 		RetryAttempts:     retryAttempts,
 		RetryDelay:        retryDelay,
