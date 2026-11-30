@@ -18,6 +18,29 @@ maintainer's checklist.
 
 ### Fixed
 
+## [0.5.16] - 2026-11-30
+
+### Fixed
+
+- Index compaction no longer depends on a snapshot completing. Every
+  `snapshot` attempt now starts with a quick `kopia maintenance run`, after
+  the policy pre-commands and before the profile lock. Best effort: a
+  failure is logged and the snapshot goes ahead; it is not written to the
+  status file, so it cannot turn a good backup into a monitoring warning.
+
+  Kopia only runs quick maintenance at the end of a completed snapshot, and
+  index compaction lives there. Once snapshots stop completing, compaction
+  stops, every index flush adds blobs, and each run gets slower than the
+  last. Seen live: no completed snapshot and no compaction for six weeks,
+  3561 uncompacted index blobs in two epochs, every run killed by the 24h
+  run timeout. Compaction only writes new blobs, so it works under an
+  object lock; two manual quick maintenance runs compacted the first of
+  the two epochs from 823 blobs to one in 1m27s.
+
+  Running before the lock is deliberate: a previous run still holding it
+  is exactly when compaction is overdue, and kopia serialises maintenance
+  with its own local lock. Capped at one hour per invocation.
+
 ## [0.5.15] - 2026-08-12
 
 ### Fixed
