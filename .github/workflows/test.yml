@@ -22,7 +22,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # The Go version lives in go.mod only, so CI, lint, govulncheck
       # and the release build cannot drift apart.
